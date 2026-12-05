@@ -128,16 +128,16 @@ gloria.dev runs a remote **MCP server** that lets a coding agent push the invent
 
 All tools act on your session's active org; none take an `orgSlug`.
 
-| Tool                | Args                                          | Does                                                                                             | Perm              |
-| ------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------ | ----------------- |
-| `get_info`          | `{}`                                          | Return org `{ id, name, slug }`. Use as an access sanity check.                                  | `inventory:read`  |
-| `list_projects`     | `{}`                                          | List the org's projects.                                                                         | `inventory:read`  |
-| `register_project`  | `{ project }`                                 | Upsert a project by slug.                                                                        | `inventory:write` |
-| `list_dependencies` | `{ projectSlug }`                             | List a project's dependencies as summaries.                                                      | `inventory:read`  |
-| `get_dependency`    | `{ projectSlug, slug }`                       | Return one dependency's full detail.                                                             | `inventory:read`  |
-| `put_dependency`    | `{ projectSlug, dependency, statusPageUrl? }` | Upsert one dependency by slug. Project must already exist. `statusPageUrl` optional — see below. | `inventory:write` |
-| `delete_dependency` | `{ projectSlug, slug }`                       | Remove a dependency by slug. Idempotent (missing = success).                                     | `inventory:write` |
-| `put_document`      | `{ projectSlug, document }`                   | Upsert a Markdown doc by name. Project must already exist.                                       | `inventory:write` |
+| Tool                | Args                                          | Does                                                                                                                            | Perm              |
+| ------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `get_info`          | `{}`                                          | Return org `{ id, name, slug }`. Use as an access sanity check.                                                                 | `inventory:read`  |
+| `list_projects`     | `{}`                                          | List the org's projects.                                                                                                        | `inventory:read`  |
+| `register_project`  | `{ project }`                                 | Upsert a project by slug.                                                                                                       | `inventory:write` |
+| `list_dependencies` | `{ projectSlug }`                             | List a project's dependencies as summaries.                                                                                     | `inventory:read`  |
+| `get_dependency`    | `{ projectSlug, slug }`                       | Return one dependency's full detail.                                                                                            | `inventory:read`  |
+| `put_dependency`    | `{ projectSlug, dependency, statusPageUrl? }` | Upsert one dependency by slug. Project must already exist. `statusPageUrl` and `details.vendorComponents` optional — see below. | `inventory:write` |
+| `delete_dependency` | `{ projectSlug, slug }`                       | Remove a dependency by slug. Idempotent (missing = success).                                                                    | `inventory:write` |
+| `put_document`      | `{ projectSlug, document }`                   | Upsert a Markdown doc by name. Project must already exist.                                                                      | `inventory:write` |
 
 ### Payload shapes
 
@@ -177,7 +177,7 @@ All `slug` fields are **kebab-case** (`^[a-z0-9]+(?:-[a-z0-9]+)*$`).
 ```
 
 - `category` ∈ `auth_identity`, `git_hosting`, `issue_tracking`, `communication`, `cloud_storage`, `llm_ai`, `observability`, `datastore`, `llm_gateway`, `aws_platform`, `app_service`, `dev_tooling`. No "other" — pick the closest. `aws_platform` is the bucket for **any** hosting platform's first-party managed services (despite the AWS-specific name) — a Cloudflare D1/R2/KV/Queues/Secrets Store or a GCP/Azure equivalent goes here too. (A platform-native datastore may instead use `datastore` when that fits better; either way it stays an `internal_system`.)
-- **external_saas** `details`: `{ "webhooks": [{ "event": "push", "direction": "inbound" }], "provider"?: "github" }`. `webhooks` is **required** — send `[]` when there are none. **Always set `provider`** on an external SaaS dependency: a kebab-case canonical vendor key (`github`, `resend`, `openai`, `stripe`, …). gloria keys vendor-level data (including the status page, below) on `provider`; if you omit it, gloria falls back to the dependency `slug`, so make `slug` the vendor key when in doubt.
+- **external_saas** `details`: `{ "webhooks": [{ "event": "push", "direction": "inbound" }], "provider"?: "github", "vendorComponents"?: ["Git Operations", "Webhooks"] }`. `webhooks` is **required** — send `[]` when there are none. **Always set `provider`** on an external SaaS dependency: a kebab-case canonical vendor key (`github`, `resend`, `openai`, `stripe`, …). gloria keys vendor-level data (including the status page, below) on `provider`; if you omit it, gloria falls back to the dependency `slug`, so make `slug` the vendor key when in doubt. `vendorComponents` lists the vendor status-page components the codebase uses — see [Vendor components the codebase uses](#vendor-components-the-codebase-uses-vendorcomponents).
 - **internal_system** `details`: `{ "reachability": "vpc_internal", "addressEnv"?: "DATABASE_URL" }`. `reachability` ∈ `public`, `vpc_internal`, `link_local`, `in_task_only`, `localhost_dev`.
 - `healthCheck` is **optional** and is a **discriminated union on `type`**. Choose the `type` from **how the application reaches the service** — see [Choosing the embedded health-check probe](#choosing-the-embedded-health-check-probe). Defaults across every type: `enabled: true`, `timeoutMs: 5000`.
 
@@ -190,6 +190,26 @@ All `slug` fields are **kebab-case** (`^[a-z0-9]+(?:-[a-z0-9]+)*$`).
 - Pass `statusPageUrl` only for **external SaaS** dependencies, and only when you actually know the vendor's status page. **Do not guess a URL** — omit it instead.
 - You usually don't need to supply it for popular vendors: gloria keeps a curated registry (GitHub, OpenAI, Anthropic, Cloudflare, Stripe, Slack, Resend, Clerk, Atlassian, Plivo, …) and backfills those automatically. Supply `statusPageUrl` mainly for **long-tail** vendors not in that set.
 - The curated value always wins, so a `statusPageUrl` you pass is only recorded when gloria has no entry yet for that `provider`.
+
+### Vendor components the codebase uses (`vendorComponents`)
+
+gloria reads each vendor's status page and folds the vendor's reported status into the dependency's one headline status and its alerts. A vendor page usually lists many **components** (Twilio: "SMS, Europe", "Voice, APAC", …; Cloudflare: "R2", "Workers", …), and an outage in a component this codebase never touches shouldn't page anyone as `down`. `details.vendorComponents` records which ones the codebase actually uses:
+
+- With a list, an outage confined to components **not** on it counts as at most `degraded`; a `down` in a component **on** it counts as `down`.
+- With no list, the vendor's overall status counts as-is, so an overall `down` is `down` for this dependency.
+
+For **each external SaaS dependency whose vendor has a status page**:
+
+1. Work out which of the vendor's products, regions, or APIs the code calls — from the SDK clients and methods used, the API hosts and paths in `endpoints`, region config, and env vars (e.g. a Twilio client sending SMS through a European number → messaging in Europe; an S3 client pointed at `r2.cloudflarestorage.com` → R2).
+2. Name each one **exactly as it appears on the vendor's status page** (`"SMS, Europe"`, `"R2"`, `"Git Operations"`), not as the SDK or your docs name it. Matching ignores case and extra whitespace only, so `"sms"` will not match `"SMS, Europe"`. If you can't see the vendor's status page, or can't tell which listed component corresponds to what the code uses, **omit** that name — a wrong name matches nothing, and an incomplete list understates outages in what you missed.
+3. Send them as `details.vendorComponents` on that dependency's `put_dependency` call, and list them in the dependency's entry in `EXTERNAL_SAAS.md` so a human can check them.
+
+Rules:
+
+- Only **external SaaS** dependencies take `vendorComponents`; an internal system's `details` rejects it.
+- Each name must be a non-empty string; at most 50 per dependency.
+- **Omitting `vendorComponents` on a re-sync keeps the list already recorded** — a person may have edited it in the gloria dashboard, so don't send it unless you mean to replace it. Check the current list with `get_dependency` first; send your list only when the code's usage has changed. `[]` clears it.
+- Don't guess. When unsure, omit the field: no list means the vendor's overall status counts as-is, which is the safe default.
 
 ### Choosing the embedded health-check probe
 
@@ -233,7 +253,7 @@ So `"http"` is reserved for a service with **none** of these: no Bearer-token en
 4. For a monorepo, on that same first-time/whole-repo pass, generate and push
    the package/workspace map — see [Generating the package/workspace
    map](#generating-the-packageworkspace-map).
-5. `put_dependency` once per dependency from both inventory docs — map external SaaS → `external_saas`, internal systems → `internal_system`. Reusing the doc's section/category for `category`, the captured URLs for `endpoints`, and the classification's reachability for internal `details`. Attach a `healthCheck` **authenticated whenever an authenticated check exists** — `http-bearer` (token declared as a secret) whenever the app reaches the service with a Bearer token; **no** `healthCheck` (point the user to a web-UI connector) when an authenticated check exists but the embedded probe can't express it (api-key header, SigV4, SDK) or a dedicated connector exists; and `http` **only** for a service with no authenticated check at all. Never emit an unauthenticated `http` probe for a service that has any authenticated check (see [Choosing the embedded health-check probe](#choosing-the-embedded-health-check-probe)). The gloria.dev web service runs the check on a schedule. Don't disable a check — disabling is a user action in the web UI.
+5. `put_dependency` once per dependency from both inventory docs — map external SaaS → `external_saas`, internal systems → `internal_system`. Reusing the doc's section/category for `category`, the captured URLs for `endpoints`, and the classification's reachability for internal `details`. Attach a `healthCheck` **authenticated whenever an authenticated check exists** — `http-bearer` (token declared as a secret) whenever the app reaches the service with a Bearer token; **no** `healthCheck` (point the user to a web-UI connector) when an authenticated check exists but the embedded probe can't express it (api-key header, SigV4, SDK) or a dedicated connector exists; and `http` **only** for a service with no authenticated check at all. Never emit an unauthenticated `http` probe for a service that has any authenticated check (see [Choosing the embedded health-check probe](#choosing-the-embedded-health-check-probe)). For an external SaaS dependency whose vendor has a status page, record the vendor components the code uses in `details.vendorComponents` (see [Vendor components the codebase uses](#vendor-components-the-codebase-uses-vendorcomponents)). The gloria.dev web service runs the check on a schedule. Don't disable a check — disabling is a user action in the web UI.
 6. `put_document` once per Markdown doc (`EXTERNAL_SAAS`, `EXTERNAL_SAAS_HEALTHCHECKS`, `INTERNAL_SYSTEMS`, `INTERNAL_SYSTEMS_HEALTHCHECKS`) so the rendered docs show on the project page alongside the structured inventory.
 7. Use `list_dependencies` / `get_dependency` to verify, `delete_dependency` to prune.
 
